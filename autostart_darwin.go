@@ -67,11 +67,12 @@ func setAutoLaunch(enable bool) error {
 	<key>ProgramArguments</key>
 	<array>
 		<string>%s</string>
+		<string>%s</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 </dict>
 </plist>
-`, launchAgentLabel, exe)
+`, launchAgentLabel, exe, hiddenFlag)
 	return atomicWriteFile(path, []byte(plist), 0o644)
 }

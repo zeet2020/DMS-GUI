@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,7 +23,16 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-const dmsVersion = "anacrolix/dms v1.8.0 (embedded)"
+const dmsVersion = "anacrolix/dms v1.9.1 (embedded)"
+
+// appVersion comes from build/config.yml, the file Wails already propagates
+// into every package manifest, so a version bump only touches one place.
+var appVersion = func() string {
+	if m := regexp.MustCompile(`(?m)^\s+version:\s*"([^"]+)"`).FindSubmatch(buildConfig); m != nil {
+		return string(m[1])
+	}
+	return "dev"
+}()
 
 // Config mirrors the dms command-line flags that the GUI exposes.
 type Config struct {
@@ -52,6 +63,7 @@ type App struct {
 	app       *application.App
 	mu        sync.Mutex
 	srv       *dmslib.Server
+	done      chan struct{} // closed once the Run goroutine has saved the cache
 	running   bool
 	logw      *logEmitter
 	cache     *fileCache
@@ -77,9 +89,9 @@ func (a *App) ServiceShutdown() error {
 	return a.StopServer()
 }
 
-// ServerInfo reports the embedded dms version (no external binary needed).
+// ServerInfo reports the app version and the embedded dms version.
 func (a *App) ServerInfo() string {
-	return dmsVersion
+	return "v" + appVersion + " · " + dmsVersion
 }
 
 // GetDefaults returns sensible starting values for the form.
@@ -259,9 +271,17 @@ func (a *App) StartServer(cfg Config) error {
 		return fmt.Errorf("no media folder selected")
 	}
 
-	port := cfg.HTTPPort
+	// Probing/transcoding shell out to ffprobe/ffmpeg; force them off when the
+	// tools are missing (the UI does this too, but the tray start doesn't).
+	tools := a.CheckTools()
+	cfg.NoProbe = cfg.NoProbe || !tools.Ffprobe
+	cfg.NoTranscode = cfg.NoTranscode || !tools.Ffmpeg
+
+	port := strings.TrimSpace(cfg.HTTPPort)
 	if port == "" {
 		port = ":1338"
+	} else if !strings.Contains(port, ":") {
+		port = ":" + port // "1338" -> ":1338"
 	}
 
 	base, err := net.Listen("tcp", port)
@@ -279,6 +299,7 @@ func (a *App) StartServer(cfg Config) error {
 		Listener: base,
 		nets:     ipNets,
 		allowAll: allowAll,
+		localIPs: interfaceIPs(cfg.Ifname),
 		logf:     func(format string, args ...interface{}) { fmt.Fprintf(a.logw, ">>> "+format+"\n", args...) },
 	}
 	if allowAll {
@@ -348,8 +369,11 @@ func (a *App) StartServer(cfg Config) error {
 	a.cache = cache
 	a.cachePath = cfg.FFprobeCachePath
 	a.running = true
+	done := make(chan struct{})
+	a.done = done
 
 	go func() {
+		defer close(done)
 		runErr := srv.Run()
 
 		a.mu.Lock()
@@ -378,12 +402,23 @@ func (a *App) StartServer(cfg Config) error {
 // StopServer closes the embedded server, which unblocks its Run goroutine.
 func (a *App) StopServer() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	// Take ownership so a second Stop (tray + window, Quit) can't call
+	// srv.Close twice — dms closes a channel there and would panic.
+	srv, done := a.srv, a.done
+	a.srv = nil
+	a.mu.Unlock()
 
-	if !a.running || a.srv == nil {
+	if srv == nil {
 		return nil
 	}
-	return a.srv.Close()
+	err := srv.Close()
+	// Wait (outside mu, which the Run goroutine needs) for the ffprobe cache
+	// to be saved, so Quit right after Stop doesn't lose it.
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	return err
 }
 
 // emitLog forwards a single log line to the frontend as a "dms:log" event.
@@ -484,20 +519,11 @@ func (fc *fileCache) save(path string) error {
 	items := fc.c.Items()
 	fc.mu.Unlock()
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	data, err := json.Marshal(items)
 	if err != nil {
 		return err
 	}
-	if err := json.NewEncoder(tmp).Encode(items); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicWriteFile(path, data, 0o644)
 }
 
 // pickInterfaces replicates dms's interface selection: a named interface, or
@@ -529,8 +555,8 @@ func makeIpNets(s string) []*net.IPNet {
 		_, v6, _ := net.ParseCIDR("::/0")
 		return append(nets, v4, v6)
 	}
-	for _, el := range bytes.Split([]byte(s), []byte(",")) {
-		token := string(bytes.TrimSpace(el))
+	for _, el := range strings.Split(s, ",") {
+		token := strings.TrimSpace(el)
 		if token == "" {
 			continue
 		}
@@ -556,7 +582,42 @@ type ipFilterListener struct {
 	net.Listener
 	nets     []*net.IPNet
 	allowAll bool
+	// localIPs, when non-nil, restricts which local addresses may accept
+	// connections: the listener binds all interfaces, so without this a chosen
+	// interface would only limit SSDP, not who can reach the HTTP port.
+	localIPs []net.IP
 	logf     func(string, ...interface{})
+}
+
+// interfaceIPs returns the addresses of the named interface, or nil (no
+// restriction) for auto/unknown.
+func interfaceIPs(name string) []net.IP {
+	if name == "" {
+		return nil
+	}
+	i, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil
+	}
+	addrs, err := i.Addrs()
+	if err != nil {
+		return nil
+	}
+	var ips []net.IP
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			ips = append(ips, n.IP)
+		}
+	}
+	return ips
+}
+
+func connIP(addr net.Addr) net.IP {
+	host, _, _ := net.SplitHostPort(addr.String())
+	if i := strings.IndexByte(host, '%'); i >= 0 { // strip IPv6 zone
+		host = host[:i]
+	}
+	return net.ParseIP(host)
 }
 
 func (l *ipFilterListener) Accept() (net.Conn, error) {
@@ -565,16 +626,18 @@ func (l *ipFilterListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-		if i := strings.IndexByte(host, '%'); i >= 0 { // strip IPv6 zone
-			host = host[:i]
-		}
-		ip := net.ParseIP(host)
-		// Loopback is always allowed, unlogged: dms 1.8 runs ffprobe against
+		ip := connIP(c.RemoteAddr())
+		host := ip.String()
+		// Loopback is always allowed, unlogged: dms (1.8+) runs ffprobe against
 		// its own HTTP server at 127.0.0.1 once per file, so denying it breaks
 		// media probing and logging it floods the log.
 		if ip.IsLoopback() {
 			return c, nil
+		}
+		if l.localIPs != nil && !slices.ContainsFunc(l.localIPs, connIP(c.LocalAddr()).Equal) {
+			l.logf("access DENY  %s (not on selected interface)", host)
+			_ = c.Close()
+			continue
 		}
 		if l.allowAll || ipInNets(ip, l.nets) || ipv6AllowedByMAC(ip, l.nets) {
 			l.logf("access ALLOW %s", host)
@@ -606,11 +669,34 @@ func ipv6AllowedByMAC(ip net.IP, nets []*net.IPNet) bool {
 	if ip == nil || ip.To4() != nil {
 		return false
 	}
-	entries, err := readARPTable()
+	entries, err := cachedARPTable()
 	if err != nil {
 		return false
 	}
 	return macSharesAllowedIP(ip, entries, nets)
+}
+
+// neighCache holds the neighbor table briefly: Accept is serial, and a TV
+// opens many IPv6 connections in a burst, so forking `ip neigh` for each one
+// would stall every other client.
+var neighCache struct {
+	sync.Mutex
+	at      time.Time
+	entries []arpEntry
+}
+
+func cachedARPTable() ([]arpEntry, error) {
+	neighCache.Lock()
+	defer neighCache.Unlock()
+	if time.Since(neighCache.at) < 5*time.Second {
+		return neighCache.entries, nil
+	}
+	entries, err := readARPTable()
+	if err != nil {
+		return nil, err
+	}
+	neighCache.at, neighCache.entries = time.Now(), entries
+	return entries, nil
 }
 
 func macSharesAllowedIP(ip net.IP, entries []arpEntry, nets []*net.IPNet) bool {

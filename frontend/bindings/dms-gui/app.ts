@@ -25,6 +25,17 @@ export function CheckTools(): $CancellablePromise<$models.Tools> {
 }
 
 /**
+ * CheckUpdate asks GitHub for the latest release. Notify-only: the user
+ * downloads from the release page.
+ * ponytail: no self-install; Wails' pkg/updater can do download+swap if that's ever wanted.
+ */
+export function CheckUpdate(): $CancellablePromise<$models.UpdateInfo> {
+    return $Call.ByID(586574094).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * DiscoverHosts scans the local network so the user can identify devices —
  * smart TVs and Cast-enabled Android TVs in particular — before typing an IP
  * into the allow list. Best-effort, not a full inventory: the ARP/neighbor
@@ -36,7 +47,7 @@ export function CheckTools(): $CancellablePromise<$models.Tools> {
  */
 export function DiscoverHosts(): $CancellablePromise<$models.DiscoveredHost[]> {
     return $Call.ByID(854323657).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType3($result);
     });
 }
 
@@ -45,7 +56,7 @@ export function DiscoverHosts(): $CancellablePromise<$models.DiscoveredHost[]> {
  */
 export function GetDefaults(): $CancellablePromise<$models.Config> {
     return $Call.ByID(2724249329).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
 }
 
@@ -69,7 +80,7 @@ export function IsRunning(): $CancellablePromise<boolean> {
  */
 export function ListInterfaces(): $CancellablePromise<string[]> {
     return $Call.ByID(3857048213).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType5($result);
     });
 }
 
@@ -79,7 +90,7 @@ export function ListInterfaces(): $CancellablePromise<string[]> {
  */
 export function LoadConfig(): $CancellablePromise<$models.Config> {
     return $Call.ByID(2822453907).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
 }
 
@@ -106,7 +117,7 @@ export function SelectIconFile(): $CancellablePromise<string> {
 }
 
 /**
- * ServerInfo reports the embedded dms version (no external binary needed).
+ * ServerInfo reports the app version and the embedded dms version.
  */
 export function ServerInfo(): $CancellablePromise<string> {
     return $Call.ByID(2568429602);
@@ -137,7 +148,8 @@ export function StopServer(): $CancellablePromise<void> {
 
 // Private type creation functions
 const $$createType0 = $models.Tools.createFrom;
-const $$createType1 = $models.DiscoveredHost.createFrom;
-const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = $models.Config.createFrom;
-const $$createType4 = $Create.Array($Create.Any);
+const $$createType1 = $models.UpdateInfo.createFrom;
+const $$createType2 = $models.DiscoveredHost.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = $models.Config.createFrom;
+const $$createType5 = $Create.Array($Create.Any);

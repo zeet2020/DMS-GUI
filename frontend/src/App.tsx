@@ -34,9 +34,10 @@ import {
     IconServer2,
     IconTrash,
 } from '@tabler/icons-react';
-import {Events, Window} from '@wailsio/runtime';
+import {Browser, Events, Window} from '@wailsio/runtime';
 import {
     CheckTools,
+    CheckUpdate,
     DiscoverHosts,
     IsAutoLaunchEnabled,
     IsRunning,
@@ -50,11 +51,12 @@ import {
     StartServer,
     StopServer,
 } from '../bindings/dms-gui/app';
-import {Config, DiscoveredHost, Tools} from '../bindings/dms-gui/models';
+import {Config, DiscoveredHost, Tools, UpdateInfo} from '../bindings/dms-gui/models';
 
 const AUTO_IFACE = '__auto__';
 const MAX_LOG_LINES = 2000;
 const WINDOW_WIDTH = 820;
+const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 
 // dms only supports these forceTranscodeTo targets (see -forceTranscodeTo).
 const TRANSCODE_TARGETS = [
@@ -95,6 +97,7 @@ function App() {
     const [discovering, setDiscovering] = useState(false);
     const [discovered, setDiscovered] = useState<DiscoveredHost[]>([]);
     const [devicesModalOpen, setDevicesModalOpen] = useState(false);
+    const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
     const viewportRef = useRef<HTMLDivElement>(null);
     const measureRef = useRef<HTMLDivElement>(null);
@@ -153,7 +156,7 @@ function App() {
             ifname: iface === AUTO_IFACE ? '' : iface,
         });
         const id = setTimeout(() => {
-            SaveConfig(payload);
+            SaveConfig(payload).catch((e: any) => appendLog(`>>> ERROR: settings not saved: ${e}`));
         }, 500);
         return () => clearTimeout(id);
     }, [cfg, iface, loaded]);
@@ -168,6 +171,15 @@ function App() {
         ro.observe(el);
         fit();
         return () => ro.disconnect();
+    }, []);
+
+    // Check for a newer release on launch and daily (the app often lives in
+    // the tray for days). Failures (offline, rate limit) are silent.
+    useEffect(() => {
+        const check = () => CheckUpdate().then((u) => setUpdate(u.available ? u : null)).catch(() => {});
+        check();
+        const id = setInterval(check, UPDATE_CHECK_MS);
+        return () => clearInterval(id);
     }, []);
 
     // Keep the log pinned to the latest line while it is open.
@@ -291,7 +303,21 @@ function App() {
                         {running ? 'Running' : 'Stopped'}
                     </Badge>
                 </Group>
-                <Text size="xs" c="dimmed">{info}</Text>
+                <Group gap="xs">
+                    {update && (
+                        <Tooltip label="Open release page">
+                            <Badge
+                                color="orange"
+                                variant="light"
+                                style={{cursor: 'pointer'}}
+                                onClick={() => Browser.OpenURL(update.url)}
+                            >
+                                Update v{update.latest} available
+                            </Badge>
+                        </Tooltip>
+                    )}
+                    <Text size="xs" c="dimmed">{info}</Text>
+                </Group>
             </Group>
 
             <Paper withBorder shadow="xs" p="md" radius="md">

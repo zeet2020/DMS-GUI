@@ -9,5 +9,6 @@ export {
 export {
     Config,
     DiscoveredHost,
-    Tools
+    Tools,
+    UpdateInfo
 } from "./models.js";

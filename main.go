@@ -3,6 +3,8 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"slices"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -13,6 +15,12 @@ var assets embed.FS
 
 //go:embed build/appicon.png
 var icon []byte
+
+//go:embed build/config.yml
+var buildConfig []byte
+
+// hiddenFlag starts the app minimised to the tray (used by autostart).
+const hiddenFlag = "--hidden"
 
 func main() {
 	ensureWebKitSandbox()
@@ -47,6 +55,9 @@ func main() {
 		MinHeight:        360,
 		BackgroundColour: application.NewRGB(27, 38, 54),
 		URL:              "/",
+		// Autostart entries pass --hidden so a login launch goes straight to
+		// the tray instead of popping the window up.
+		Hidden: slices.Contains(os.Args[1:], hiddenFlag),
 		// The frontend keeps window height fitted to content via Window.SetSize
 		// (see App.tsx's ResizeObserver); user-driven resize/maximise fights that,
 		// so both are disabled. DisableResize also disables the maximise button on
@@ -84,13 +95,24 @@ func setupSystemTray(wailsApp *application.App, window *application.WebviewWindo
 		window.Focus()
 	})
 	menu.AddSeparator()
-	menu.Add("Start Server").OnClick(func(*application.Context) {
+	startItem := menu.Add("Start Server").OnClick(func(*application.Context) {
 		if err := app.StartServer(app.LoadConfig()); err != nil {
 			_, _ = app.logw.Write([]byte(">>> tray start: " + err.Error() + "\n"))
 		}
 	})
-	menu.Add("Stop Server").OnClick(func(*application.Context) {
+	stopItem := menu.Add("Stop Server").OnClick(func(*application.Context) {
 		_ = app.StopServer()
+	})
+	setRunning := func(running bool) {
+		startItem.SetEnabled(!running)
+		stopItem.SetEnabled(running)
+	}
+	setRunning(false)
+	wailsApp.Event.On("dms:status", func(e *application.CustomEvent) {
+		if s, ok := e.Data.(map[string]interface{}); ok {
+			running, _ := s["running"].(bool)
+			setRunning(running)
+		}
 	})
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) {

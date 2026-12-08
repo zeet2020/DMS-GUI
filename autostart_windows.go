@@ -52,5 +52,5 @@ func setAutoLaunch(enable bool) error {
 		return err
 	}
 	// Quote so a path containing spaces is launched as a single argument.
-	return k.SetStringValue(runValue, `"`+exe+`"`)
+	return k.SetStringValue(runValue, `"`+exe+`" `+hiddenFlag)
 }

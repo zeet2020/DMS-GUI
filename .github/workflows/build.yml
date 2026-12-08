@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WAILS3_VERSION: v3.0.0-beta.30
+  WAILS3_VERSION: v3.1.0
   GO_VERSION: '1.25'
   NODE_VERSION: '24'
 

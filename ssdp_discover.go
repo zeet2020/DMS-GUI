@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/xml"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 // ssdpHost is what SSDP revealed about one device: the raw Server header
@@ -48,7 +52,7 @@ func ssdpDiscover(window time.Duration) map[string]ssdpHost {
 		"MAN: \"ssdp:discover\"\r\n" +
 		"MX: 2\r\n" +
 		"ST: ssdp:all\r\n\r\n"
-	if _, err := conn.WriteToUDP([]byte(msg), addr); err != nil {
+	if err := multicastAll(conn, []byte(msg), addr); err != nil {
 		return results
 	}
 
@@ -69,7 +73,9 @@ func ssdpDiscover(window time.Duration) map[string]ssdpHost {
 			h.Server = server
 		}
 		results[ip] = h
-		if loc := resp.Header.Get("Location"); loc != "" {
+		// Only fetch descriptors hosted by the replying device itself, so a LAN
+		// host can't make us GET arbitrary URLs (e.g. services on 127.0.0.1).
+		if loc := resp.Header.Get("Location"); locationOnHost(loc, from.IP) {
 			locations[ip] = loc
 		}
 	}
@@ -99,6 +105,31 @@ func ssdpDiscover(window time.Duration) map[string]ssdpHost {
 	return results
 }
 
+// multicastAll sends payload out of every up, multicast-capable IPv4
+// interface. A plain WriteToUDP only uses the default-route interface, so a
+// machine on several networks would miss devices on all but one.
+func multicastAll(conn *net.UDPConn, payload []byte, addr *net.UDPAddr) error {
+	pc := ipv4.NewPacketConn(conn)
+	ifaces, _ := net.Interfaces()
+	sent := false
+	for _, ifi := range ifaces {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagMulticast == 0 || ifi.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if pc.SetMulticastInterface(&ifi) != nil {
+			continue
+		}
+		if _, err := conn.WriteToUDP(payload, addr); err == nil {
+			sent = true
+		}
+	}
+	if sent {
+		return nil
+	}
+	_, err := conn.WriteToUDP(payload, addr) // fall back to the default route
+	return err
+}
+
 type ssdpDeviceDesc struct {
 	Device struct {
 		FriendlyName string `xml:"friendlyName"`
@@ -107,8 +138,21 @@ type ssdpDeviceDesc struct {
 	} `xml:"device"`
 }
 
+// locationOnHost reports whether loc is an http(s) URL whose host is ip.
+func locationOnHost(loc string, ip net.IP) bool {
+	u, err := url.Parse(loc)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return ip.Equal(net.ParseIP(u.Hostname()))
+}
+
 func fetchSSDPDescription(location string) (*ssdpDeviceDesc, error) {
-	client := http.Client{Timeout: ssdpDescribeTimeout}
+	client := http.Client{
+		Timeout: ssdpDescribeTimeout,
+		// Redirects could point anywhere; the host check only covers LOCATION.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Get(location)
 	if err != nil {
 		return nil, err
@@ -116,7 +160,7 @@ func fetchSSDPDescription(location string) (*ssdpDeviceDesc, error) {
 	defer resp.Body.Close()
 
 	var desc ssdpDeviceDesc
-	if err := xml.NewDecoder(resp.Body).Decode(&desc); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&desc); err != nil {
 		return nil, err
 	}
 	return &desc, nil

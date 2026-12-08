@@ -40,7 +40,7 @@ func mdnsCastDiscover(window time.Duration) map[string]castHost {
 	}
 	defer conn.Close()
 
-	if _, err := conn.WriteToUDP(query, addr); err != nil {
+	if err := multicastAll(conn, query, addr); err != nil {
 		return results
 	}
 

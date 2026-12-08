@@ -66,9 +66,9 @@ func setAutoLaunch(enable bool) error {
 Type=Application
 Name=DMS
 Comment=UPnP/DLNA media server
-Exec=%q
+Exec=%q %s
 Terminal=false
 X-GNOME-Autostart-enabled=true
-`, exe)
+`, exe, hiddenFlag)
 	return atomicWriteFile(path, []byte(content), 0o644)
 }
