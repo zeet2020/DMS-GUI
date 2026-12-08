@@ -17,7 +17,6 @@ concurrency:
 
 env:
   WAILS3_VERSION: v3.1.0
-  GO_VERSION: '1.25'
   NODE_VERSION: '24'
 
 jobs:
@@ -27,11 +26,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Linux builds pin ubuntu-24.04 on purpose: the binary links against the
+        # build host's glibc/GTK4/WebKitGTK 6.0, so building on the oldest
+        # supported release is what makes it run on 24.04 *and newer*. Don't
+        # switch to ubuntu-latest. (The AppImage bundles its libraries.)
+        #
+        # ARM builds run on GitHub's native arm64 runners (no cross-compiling
+        # cgo/GTK/WebView2). macOS needs no arm entry: the universal build
+        # already contains arm64.
         include:
           - name: linux-amd64
             os: ubuntu-24.04
+            arch: amd64
+            appimage_arch: x86_64
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
+            appimage_arch: aarch64
           - name: windows-amd64
             os: windows-latest
+            arch: amd64
+          - name: windows-arm64
+            os: windows-11-arm
+            arch: arm64
           - name: macos-universal
             os: macos-latest
 
@@ -41,7 +58,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
+          # Follow go.mod so a dependency bump can't outrun CI's toolchain.
+          go-version-file: go.mod
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -74,8 +92,8 @@ jobs:
           set -euo pipefail
           wails3 task linux:create:appimage
           mkdir -p dist
-          cp bin/dms-gui dist/dms-gui-linux-amd64
-          cp bin/*.AppImage dist/dms-gui-x86_64.AppImage
+          cp bin/dms-gui dist/dms-gui-linux-${{ matrix.arch }}
+          cp bin/*.AppImage dist/dms-gui-${{ matrix.appimage_arch }}.AppImage
 
       # ---- macOS: package universal .app bundle and zip it -------------------
       - name: Package macOS app
@@ -93,7 +111,7 @@ jobs:
         run: |
           wails3 task build
           mkdir -p dist
-          cp bin/dms-gui.exe dist/dms-gui-windows-amd64.exe
+          cp bin/dms-gui.exe dist/dms-gui-windows-${{ matrix.arch }}.exe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
