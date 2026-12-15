@@ -230,6 +230,20 @@ function App() {
     };
 
     const allowedIpList = cfg.allowedIps.split(',').map((s) => s.trim()).filter(Boolean);
+    // The backend silently drops entries it can't parse (app.go makeIpNets), so
+    // a typo would block that device; flag it here instead.
+    // ponytail: loose shape check, not full IP validation.
+    const badIps = allowedIpList.filter((t) => !/^((\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:[0-9a-fA-F:.]*)(\/\d{1,3})?$/.test(t));
+    const allowedIpsProps = {
+        error: badIps.length ? `Not an IP or CIDR: ${badIps.join(', ')}` : undefined,
+        description: !badIps.length && allowedIpList.length
+            ? `Restricted: only ${allowedIpList.length} listed device${allowedIpList.length > 1 ? 's' : ''} can connect`
+            : undefined,
+        inputWrapperOrder: ['label', 'input', 'description', 'error'] as ('label' | 'input' | 'description' | 'error')[],
+        styles: allowedIpList.length && !badIps.length
+            ? {input: {borderColor: 'var(--mantine-color-orange-6)'}, description: {color: 'var(--mantine-color-orange-6)'}}
+            : undefined,
+    };
 
     // Checkbox state mirrors membership in cfg.allowedIps directly, so
     // checking/unchecking a device updates the manual text field live —
@@ -291,7 +305,7 @@ function App() {
         ...interfaces.map((n) => ({value: n, label: n})),
     ];
 
-    const canStart = !running && !busy && sharedPaths.length > 0;
+    const canStart = !running && !busy && sharedPaths.length > 0 && badIps.length === 0;
 
     return (
         <Container size="md" py="md" ref={measureRef}>
@@ -401,6 +415,7 @@ function App() {
                             value={cfg.allowedIps}
                             onChange={(e) => setField('allowedIps', e.currentTarget.value)}
                             disabled={running}
+                            {...allowedIpsProps}
                             rightSection={
                                 <Tooltip label="Browse devices on network">
                                     <ActionIcon variant="subtle" color="gray" onClick={openDevicesModal} disabled={running}>
@@ -569,6 +584,7 @@ function App() {
                         value={cfg.allowedIps}
                         onChange={(e) => setField('allowedIps', e.currentTarget.value)}
                         disabled={running}
+                        {...allowedIpsProps}
                     />
 
                     <Group justify="space-between" align="center">
